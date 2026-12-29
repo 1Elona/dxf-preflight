@@ -1,0 +1,45 @@
+name: DXF preflight
+description: Check specified ASCII DXF files or directories with Python 3.9+
+author: 2love41 Studio
+inputs:
+  paths:
+    description: One file or directory per line
+    default: "."
+  gap-tol:
+    description: Maximum micro-gap distance
+    default: "0.5"
+  snap-tol:
+    description: Endpoint tolerance
+    default: "0.0001"
+  z-tol:
+    description: Maximum absolute Z
+    default: "0.0001"
+  ignore-layer:
+    description: Comma-separated layers
+    default: ""
+  svg-dir:
+    description: Optional directory for SVG reports
+    default: ""
+outputs:
+  status:
+    description: pass, fail or error
+    value: ${{ steps.check.outputs.status }}
+  defect-count:
+    description: Error findings, empty on input error
+    value: ${{ steps.check.outputs.defect-count }}
+  report-path:
+    description: JSON file on the runner, empty on input error
+    value: ${{ steps.check.outputs.report-path }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        DXF_PATHS: ${{ inputs.paths }}
+        DXF_GAP: ${{ inputs.gap-tol }}
+        DXF_SNAP: ${{ inputs.snap-tol }}
+        DXF_Z: ${{ inputs.z-tol }}
+        DXF_IGNORE: ${{ inputs.ignore-layer }}
+        DXF_SVG: ${{ inputs.svg-dir }}
+      run: python3 -I -B "$GITHUB_ACTION_PATH/action.py"

@@ -1,0 +1,6 @@
+- id: dxf-preflight
+  name: DXF preflight
+  entry: dxf-preflight check
+  language: python
+  types_or: [file]
+  files: '(?i)\.dxf$'

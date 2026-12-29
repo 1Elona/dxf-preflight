@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
+from .metrics import measure
 from .parser import (
     INSUNITS_NAMES,
     ArcEntity,
@@ -82,6 +83,7 @@ class FileReport:
     layers: Tuple[str, ...]
     ignored_layers: Tuple[str, ...]
     findings: Tuple[Finding, ...]
+    metrics: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def error_count(self) -> int:
@@ -588,6 +590,7 @@ def _check_duplicates(
                         "other_handle": prev.handle,
                         "other_layer": prev.layer,
                         "segment_length": rec.length,
+                        "end_x": rec.p2[0], "end_y": rec.p2[1],
                     },
                 )
             )
@@ -965,4 +968,5 @@ def run_checks(doc: DxfDocument, config: Optional[CheckConfig] = None) -> FileRe
         layers=doc.layers,
         ignored_layers=ignored_layers,
         findings=tuple(findings),
+        metrics=measure(active_entities, cfg.snap_tol),
     )

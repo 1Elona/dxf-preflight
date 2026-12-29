@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import __version__
+from .svg_report import render
 from .checks import CheckConfig, FileReport, run_checks
 from .formatters import format_json, format_markdown, format_text
 from .parser import DEFAULT_MAX_FILE_BYTES, DxfParseError, parse_dxf_file
@@ -25,7 +26,9 @@ def _collect_dxf_paths(targets: Sequence[str]) -> List[Path]:
             raise DxfParseError(f"Path not found: {raw_target}", code="IO_ERROR")
         if target.is_dir():
             found = sorted(
-                p for p in target.rglob("*") if p.is_file() and p.suffix.lower() == ".dxf"
+                p
+                for p in target.rglob("*")
+                if p.is_file() and p.suffix.lower() == ".dxf"
             )
             if not found:
                 raise DxfParseError(
@@ -110,6 +113,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="Layer name to skip (repeatable or comma-separated, case-insensitive).",
     )
+    check_parser.add_argument(
+        "--stats", action="store_true", help="Include shop estimates in text output."
+    )
+    svg = check_parser.add_mutually_exclusive_group()
+    svg.add_argument("--svg", type=Path, help="Write a single SVG report.")
+    svg.add_argument("--svg-dir", type=Path, help="Write one SVG per input.")
     return parser
 
 
@@ -167,21 +176,53 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Error [{exc.code}]: {exc}", file=sys.stderr)
         return 2
 
+    if args.svg and (len(paths) != 1 or any(Path(t).is_dir() for t in args.targets)):
+        print(
+            "Error: --svg requires one file. Use --svg-dir for directories or multiple inputs.",
+            file=sys.stderr,
+        )
+        return 2
     reports: List[FileReport] = []
+    used = set()
     for path in paths:
         try:
             doc = parse_dxf_file(path, max_bytes=max_bytes)
         except DxfParseError as exc:
             print(f"Error [{exc.code}]: {exc}", file=sys.stderr)
             return 2
-        reports.append(run_checks(doc, config))
+        report = run_checks(doc, config)
+        reports.append(report)
+        dest = args.svg
+        if args.svg_dir:
+            dest = args.svg_dir / (path.stem + ".svg")
+            n = 1
+            while dest.name.casefold() in used:
+                n += 1
+                dest = args.svg_dir / f"{path.stem}-{n}.svg"
+            used.add(dest.name.casefold())
+        if dest:
+            try:
+                if (
+                    dest.suffix.lower() != ".svg"
+                    or dest.is_symlink()
+                    or dest.resolve() == path.resolve()
+                ):
+                    raise ValueError("Choose a separate .svg output file")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                content = render(doc, report, config)
+                if dest.exists() and dest.stat().st_nlink > 1:
+                    raise ValueError("Refusing to overwrite a hard link")
+                dest.write_text(content, encoding="utf-8")
+            except (OSError, ValueError) as exc:
+                print(f"Error writing SVG: {exc}", file=sys.stderr)
+                return 2
 
     if args.output_format == "json":
         output = format_json(reports, config, __version__)
     elif args.output_format == "markdown":
         output = format_markdown(reports, config)
     else:
-        output = format_text(reports, config)
+        output = format_text(reports, config, args.stats)
 
     print(output)
     return 0 if all(r.passed(strict=config.strict) for r in reports) else 1

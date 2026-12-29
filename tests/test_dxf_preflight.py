@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +30,7 @@ from dxf_preflight import (  # noqa: E402
     run_checks,
 )
 from dxf_preflight.formatters import format_json, format_markdown, format_text  # noqa: E402
+from dxf_preflight.svg_report import render
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess:
@@ -635,6 +640,308 @@ class TestCliSubprocess(unittest.TestCase):
         res_corrupt = _run_cli("check", str(FIXTURES_DIR / "09_truncated_corrupt.dxf"))
         self.assertEqual(res_corrupt.returncode, 2)
         self.assertIn("TRUNCATED_DXF", res_corrupt.stderr)
+
+
+class ShopTests(unittest.TestCase):
+    arc = "0 ARC 10 0 20 0 40 2 50 315 51 45"
+    half = "0 LWPOLYLINE 90 2 10 0 20 0 42 1 10 4 20 0"
+    line = "0 LINE 10 0 20 0 11 3 21 4"
+
+    def doc(self, body):
+        return parse_dxf_text(
+            "\n".join(("0 SECTION 2 ENTITIES " + body + " 0 ENDSEC 0 EOF").split())
+            + "\n",
+            source="/tmp/parts/a&b.dxf",
+        )
+
+    def stats(self, body):
+        return run_checks(self.doc(body)).metrics
+
+    def svg(self, body):
+        doc = self.doc(body)
+        svg = render(doc, run_checks(doc), CheckConfig())
+        ET.fromstring(svg)
+        return svg
+
+    def test_version(self):
+        self.assertEqual(_run_cli("--version").stdout.strip(), "dxf-preflight 0.2.0")
+
+    def test_wrap_arc(self):
+        m = self.stats(self.arc)
+        self.assertAlmostEqual(m["total_cut_length"], math.pi)
+        self.assertEqual(m["bbox"]["max_x"], 2)
+        self.assertAlmostEqual(m["bbox"]["height"], math.sqrt(8))
+        self.assertEqual(m["pierces"], 1)
+
+    def test_mirror_arc(self):
+        m = self.stats(self.arc + " 210 0 220 0 230 -1")
+        self.assertEqual(m["bbox"]["min_x"], -2)
+
+    def test_circle(self):
+        m = self.stats("0 CIRCLE 10 1 20 2 40 4")
+        self.assertAlmostEqual(m["total_cut_length"], 8 * math.pi)
+        self.assertEqual(
+            m["bbox"], dict(min_x=-3, min_y=-2, max_x=5, max_y=6, width=8, height=8)
+        )
+
+    def test_bulge(self):
+        m = self.stats(self.half)
+        self.assertAlmostEqual(m["total_cut_length"], 2 * math.pi)
+        self.assertEqual(m["bbox"]["min_y"], -2)
+
+    def test_major_bulge(self):
+        m = self.stats(self.half.replace("42 1", "42 -2"))
+        self.assertAlmostEqual(m["bbox"]["max_y"], 4)
+        self.assertEqual(m["bbox"]["width"], 5)
+        self.assertAlmostEqual(m["total_cut_length"], 10 * math.atan(2))
+
+    def test_legacy(self):
+        body = "0 POLYLINE 70 1 0 VERTEX 10 0 20 0 42 1 0 VERTEX 10 4 20 0 0 SEQEND"
+        self.assertAlmostEqual(self.stats(body)["total_cut_length"], 2 * math.pi + 4)
+
+    def test_chain(self):
+        m = self.stats(
+            self.line + " 0 LINE 10 3.00001 20 4 11 6 21 4 0 CIRCLE 10 0 20 0 40 1"
+        )
+        self.assertEqual(m["pierces"], 2)
+        self.assertAlmostEqual(m["total_cut_length"], 7.99999 + math.tau)
+
+    def test_empty(self):
+        m = self.stats("")
+        self.assertEqual(
+            [
+                m["pierces"],
+                m["total_cut_length"],
+                m["bbox"]["width"],
+                m["bbox"]["height"],
+            ],
+            [0] * 4,
+        )
+        self.assertIn("No 2D geometry to plot", self.svg(""))
+
+    def test_ignore(self):
+        doc = parse_dxf_file(next(FIXTURES_DIR.glob("07*")))
+        cfg = CheckConfig(ignore_layers=frozenset(["dim", "titleblock"]))
+        report = run_checks(doc, cfg)
+        self.assertEqual(
+            report.metrics["layers"], {"CUT": {"entities": 1, "cut_length": 240}}
+        )
+        self.assertNotIn('class="UNEXPLODED_BLOCK"', render(doc, report, cfg))
+
+    def test_ignore_all(self):
+        m = run_checks(
+            self.doc(self.line + " 8 CUT"),
+            CheckConfig(ignore_layers=frozenset(["CUT"])),
+        ).metrics
+        self.assertEqual(m, self.stats(""))
+
+    def test_spline(self):
+        body = "0 SPLINE 70 8 10 0 20 0 30 0 10 4 20 4 30 0"
+        self.assertEqual(self.stats(body)["total_cut_length"], 0)
+        self.assertIn("stroke-dasharray", self.svg(body))
+
+    def test_basename(self):
+        svg = self.svg(self.line)
+        self.assertNotIn("/tmp/parts", svg)
+        self.assertIn("a&amp;b.dxf", svg)
+
+    def test_flip(self):
+        root = ET.fromstring(self.svg(self.line))
+        data = root.find(".//{*}g[@class='geometry']/{*}path").get("d").split()
+        self.assertGreater(float(data[2]), float(data[5]))
+
+    def test_arc_commands(self):
+        for body in [self.half, self.arc]:
+            self.assertIn(" A ", self.svg(body))
+
+    def test_strip(self):
+        self.assertIn("10000", self.svg("0 LINE 10 0 20 0 11 10000 21 0.01"))
+
+    def test_zero_span(self):
+        self.assertIn('class="ZERO_LENGTH"', self.svg("0 LINE 10 1 20 1 11 1 21 1"))
+
+    def test_sample(self):
+        doc = parse_dxf_file(next(FIXTURES_DIR.glob("10*")))
+        report = run_checks(doc)
+        self.assertEqual(report.error_count, 3)
+        svg = render(doc, report, CheckConfig())
+        self.assertEqual(
+            svg, (PACKAGE_ROOT / "docs/sample-defect-report.svg").read_text()
+        )
+        for rule in ["MICRO_GAP", "DUPLICATE_SEGMENT", "UNEXPLODED_BLOCK"]:
+            self.assertIn(f'class="{rule}"', svg)
+
+    def test_z_open(self):
+        svg = self.svg(self.line + " 30 2")
+        for rule in ("NON_PLANAR_Z", "OPEN_CONTOUR"):
+            self.assertIn(f'class="{rule}"', svg)
+
+    def test_formats(self):
+        file = str(next(FIXTURES_DIR.glob("01*")))
+        self.assertIn("Estimated pierces: 3", _run_cli("check", file, "--stats").stdout)
+        self.assertIn(
+            "Cut length: 372.7788",
+            _run_cli("check", file, "--format", "markdown").stdout,
+        )
+        self.assertEqual(
+            json.loads(_run_cli("check", file, "--format", "json").stdout)["files"][0][
+                "metrics"
+            ]["pierces"],
+            3,
+        )
+
+    def test_multi_reject(self):
+        res = _run_cli("check", str(FIXTURES_DIR), "--svg", "unused.svg")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("--svg-dir", res.stderr)
+
+    def test_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder in ("one", "two"):
+                dest = Path(tmp) / folder
+                dest.mkdir()
+                (dest / "a.dxf").write_bytes(
+                    next(FIXTURES_DIR.glob("01*")).read_bytes()
+                )
+            result = _run_cli("check", tmp, "--svg-dir", tmp)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(len(list(Path(tmp).glob("*.svg"))), 2)
+
+    def test_single(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "sample.svg"
+            result = _run_cli(
+                "check", str(next(FIXTURES_DIR.glob("10*"))), "--svg", str(out)
+            )
+            self.assertEqual(result.returncode, 1)
+            ET.fromstring(out.read_text())
+
+    @staticmethod
+    def rectangle(width=100, bottom=500.3, top=860.3):
+        tokens = (
+            "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC "
+            "0 SECTION 2 ENTITIES 0 LWPOLYLINE 5 P1 8 CUT 90 4 70 1 "
+            f"10 0.0 20 {bottom} 10 {width} 20 {bottom} "
+            f"10 {width} 20 {top} 10 0.0 20 {top} 0 ENDSEC 0 EOF"
+        )
+        return "\n".join(tokens.split()) + "\n"
+
+    def test_scale_offset_rectangle(self):
+        doc = parse_dxf_text(self.rectangle())
+        report = run_checks(doc)
+        self.assertTrue(report.passed())
+        svg = render(doc, report, CheckConfig())
+        ET.fromstring(svg)
+        self.assertIn("100 × 360", svg)
+        self.assertIn("50 Millimeters", svg)
+
+    def test_scale_decade_boundaries(self):
+        for exponent in (-250, -12, -1, 0, 2, 12, 90):
+            for width, height in ((714, 1), (1, 468)):
+                span = math.nextafter(10.0**exponent, 0.0) / 130
+                doc = parse_dxf_text(self.rectangle(width * span, 0, height * span))
+                svg = render(doc, run_checks(doc), CheckConfig())
+                ET.fromstring(svg)
+                length = float(re.search(r"m0 -5 h([^ ]+)", svg).group(1))
+                self.assertGreater(length, 0)
+                self.assertLessEqual(length, 130.000001)
+
+    def test_scale_cli(self):
+        cases = [
+            self.rectangle(),
+            self.rectangle(1e8, 0, 1),
+            self.rectangle(1, 0, 1e8),
+            self.rectangle(1e-10, 0, 2e-10),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "rect.dxf"
+            for index, text in enumerate(cases):
+                file.write_text(text)
+                options = ["--snap-tol", "1e-14"] if index == 3 else []
+                out = Path(tmp) / "rect.svg"
+                for flags in [("--svg", str(out)), ("--svg-dir", tmp)]:
+                    result = _run_cli("check", *options, *flags, str(file))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("[PASS]", result.stdout)
+                    ET.parse(out)
+                    out.unlink()
+
+    def test_hook_args(self):
+        hook = (PACKAGE_ROOT / ".pre-commit-hooks.yaml").read_text()
+        entry = shlex.split(re.search(r"entry: (.+)", hook).group(1))
+        pattern = shlex.split(re.search(r"files: (.+)", hook).group(1))[0]
+        self.assertRegex("part.Dxf", pattern)
+        self.assertEqual(entry[0], "dxf-preflight")
+        result = _run_cli(
+            *entry[1:],
+            "--strict",
+            "--ignore-layer",
+            "DIM",
+            str(next(FIXTURES_DIR.glob("01*"))),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nonpositive_radius(self):
+        for circle, arc in [(-10, -5), (0, 0)]:
+            body = (
+                f"0 CIRCLE 10 0 20 0 40 {circle} 0 ARC 10 30 20 0 40 {arc} 50 0 51 90"
+            )
+            report = run_checks(self.doc(body))
+            self.assertEqual(
+                sum(f.rule_id == "ZERO_LENGTH_ENTITY" for f in report.findings), 2
+            )
+            for key in ("total_cut_length", "pierces", "bbox"):
+                self.assertEqual(report.metrics[key], self.stats("")[key])
+            root = ET.fromstring(self.svg(body))
+            self.assertEqual(len(root.find(".//{*}g[@class='geometry']")), 0)
+
+    def test_action(self):
+        for prefix, code, status, count in [
+            ("01", 0, "pass", "0"),
+            ("10", 1, "fail", "3"),
+            ("08", 2, "error", ""),
+            ("empty", 2, "error", ""),
+            ("rect", 0, "pass", "0"),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "out"
+                file = Path(tmp) / "space $(echo test).dxf"
+                if prefix == "rect":
+                    file.write_text(self.rectangle())
+                elif prefix != "empty":
+                    file.write_bytes(next(FIXTURES_DIR.glob(prefix + "*")).read_bytes())
+                env = dict(
+                    os.environ,
+                    RUNNER_TEMP=tmp,
+                    GITHUB_OUTPUT=str(output),
+                    DXF_PATHS="   " if prefix == "empty" else f"  {file}  \n\t",
+                    DXF_GAP=".5",
+                    DXF_SNAP=".0001",
+                    DXF_Z=".0001",
+                    DXF_IGNORE="",
+                    DXF_SVG=tmp,
+                )
+                res = subprocess.run(
+                    [sys.executable, "-I", "-B", str(PACKAGE_ROOT / "action.py")],
+                    env=env,
+                    capture_output=True,
+                )
+                self.assertEqual(res.returncode, code, res.stderr)
+                values = dict(
+                    line.split("=", 1) for line in output.read_text().splitlines()
+                )
+                self.assertEqual(values["status"], status)
+                self.assertEqual(values["defect-count"], count)
+                if code == 2:
+                    self.assertEqual(values["report-path"], "")
+                    self.assertEqual(list(Path(tmp).glob("*.json")), [])
+                else:
+                    self.assertEqual(
+                        json.loads(Path(values["report-path"]).read_text())["summary"][
+                            "errors"
+                        ],
+                        int(count),
+                    )
 
 
 if __name__ == "__main__":

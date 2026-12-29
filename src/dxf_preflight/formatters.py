@@ -16,7 +16,16 @@ def _fmt_coords(finding: Finding) -> str:
     return f"({finding.x:.4f}, {finding.y:.4f})"
 
 
-def format_text(reports: Sequence[FileReport], config: CheckConfig) -> str:
+def _stats(report):
+    m = report.metrics
+    b = m["bbox"]
+    yield f"Bounds: {b['width']:.7g} × {b['height']:.7g} | Cut length: {m['total_cut_length']:.7g} | Estimated pierces: {m['pierces']}"
+    for name, row in m["layers"].items():
+        yield f"{name} | Entities: {row['entities']} | Cut length: {row['cut_length']:.7g}"
+    yield m["note"]
+
+
+def format_text(reports: Sequence[FileReport], config: CheckConfig, stats=False) -> str:
     lines: List[str] = []
     total_errors = 0
     total_warnings = 0
@@ -39,6 +48,8 @@ def format_text(reports: Sequence[FileReport], config: CheckConfig) -> str:
             f"  Entities: {report.entity_count} | Layers: {len(report.layers)} | "
             f"Units: {units_str} | Errors: {report.error_count} | Warnings: {report.warn_count}"
         )
+        if stats:
+            lines.extend("  " + line for line in _stats(report))
         if report.ignored_layers:
             lines.append(f"  Ignored layers: {', '.join(report.ignored_layers)}")
         for finding in report.findings:
@@ -84,6 +95,7 @@ def format_json(
                 "insunits": report.insunits,
                 "insunits_name": report.insunits_name,
                 "layers": list(report.layers),
+                "metrics": report.metrics,
                 "passed": ok,
                 "path": report.path,
                 "warnings": report.warn_count,
@@ -143,6 +155,8 @@ def format_markdown(reports: Sequence[FileReport], config: CheckConfig) -> str:
             f"Units: `{report.insunits_name}` | Errors: `{report.error_count}` | "
             f"Warnings: `{report.warn_count}`"
         )
+        lines.append("")
+        lines.extend("- " + _md_escape(line) for line in _stats(report))
         lines.append("")
         if not report.findings:
             lines.append("No defects found.")

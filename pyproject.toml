@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dxf-preflight"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency ASCII DXF preflight linter for laser cutting, CNC routing, and waterjet CAM workflows."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [
     {name = "2love41 Studio"},
@@ -18,7 +19,6 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Manufacturing",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -37,7 +37,6 @@ dxf-preflight = "dxf_preflight.cli:main"
 [project.urls]
 Homepage = "https://lab.2love41.me/"
 Repository = "https://github.com/1Elona/dxf-preflight"
-Issues = "https://github.com/1Elona/dxf-preflight/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

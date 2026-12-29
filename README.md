@@ -1,93 +1,76 @@
 # dxf-preflight
 
-Zero-dependency command-line linter for 2D ASCII DXF files before laser cutting, CNC routing, plasma, or waterjet nesting.
+Find open cuts, duplicate edges and unexploded blocks before sending an ASCII DXF to CAM. Python 3.9+ reads the drawing locally. The CLI has no third-party runtime dependencies.
 
-CAD exports from SolidWorks, AutoCAD, Rhino, or Fusion often look closed on screen while containing geometry that trips up CAM importers: 0.2 mm corner gaps that cancel kerf compensation, reversed duplicate lines that double-burn an edge, zero-length pierce segments, non-zero Z coordinates from 3D sketches, unexploded blocks, or unitless headers. `dxf-preflight` reads ASCII DXF files directly with Python's standard library and flags those defects with exact entity handles, layer names, and coordinates.
+![Bracket with a red gap marker on the top edge, a duplicate cut in amber below and a violet block in the bore](docs/sample-defect-report.svg)
 
-## Requirements
+The [sample bracket](tests/fixtures/10_demo_bracket_defects.dxf) has a 0.2 mm gap at the top. The bottom edge would cut twice. A fastener block remains at the center. The CLI reports all three and exits with code 1 after writing the sheet.
 
-- Python 3.9 or newer
-- No third-party runtime dependencies
+## Try it from a checkout
 
-## Installation
-
-Install directly from GitHub:
-
-```bash
-pip install git+https://github.com/1Elona/dxf-preflight.git
+```sh
+python3 -m pip install .
+dxf-preflight check tests/fixtures/10_demo_bracket_defects.dxf --svg bracket.svg
+dxf-preflight check tests/fixtures/01_clean_flange_lines.dxf --stats
 ```
 
-Or install from a local checkout:
-
-```bash
-pip install .
-```
-
-Or run directly from source without installing:
-
-```bash
-PYTHONPATH=src python3 -m dxf_preflight check path/to/part.dxf
-```
-
-## Usage
-
-```bash
-dxf-preflight check <FILE_OR_DIR> [FILE_OR_DIR ...] [OPTIONS]
-```
-
-Options:
-
-- `--gap-tol FLOAT`: Maximum distance between two dangling endpoints reported as `MICRO_GAP` (default: `0.5`).
-- `--snap-tol FLOAT`: Endpoint connection and duplicate matching tolerance (default: `1e-4`).
-- `--z-tol FLOAT`: Maximum allowed `|Z|` deviation from the XY plane (default: `1e-4`).
-- `--max-size-mb FLOAT`: Maximum input file size in MiB before aborting (default: `50`).
-- `--format {text,json,markdown}`: Report format (default: `text`). JSON and Markdown outputs are deterministically sorted for CI diffs.
-- `--strict`: Treat warnings (such as missing or unitless `$INSUNITS`) as failures (exit code `1`).
-- `--ignore-layer NAME`: Skip entities on the named layer. Case-insensitive; repeatable or comma-separated (for example, `--ignore-layer DIM,TITLEBLOCK`).
-
-Passing a directory scans it recursively for `.dxf` files in sorted path order.
-
-## Example output
-
-Running against two synthetic fixtures (one with a 0.25 mm corner gap plus an open U-channel, and one with identical and reversed duplicate lines plus a duplicate circle):
+The last command prints
 
 ```text
-$ dxf-preflight check tests/fixtures/03_micro_gap_and_open.dxf tests/fixtures/04_duplicates_exact_and_reversed.dxf
-[FAIL] tests/fixtures/03_micro_gap_and_open.dxf
-  Entities: 7 | Layers: 1 | Units: Millimeters ($INSUNITS=4) | Errors: 3 | Warnings: 0
-  - [ERROR] MICRO_GAP layer=CUT LINE(301) at (100.0000, 0.0000): Micro-gap of 0.2500 units between open endpoints (100.0000, 0.0000) [LINE 301] and (100.0000, 0.2500) [LINE 302] (<= gap-tol 0.5).
-  - [ERROR] OPEN_CONTOUR layer=CUT LINE(305) at (150.0000, 0.0000): Dangling endpoint at (150.0000, 0.0000) on LINE 305 has no connected segment within snap-tol 0.0001.
-  - [ERROR] OPEN_CONTOUR layer=CUT LINE(307) at (200.0000, 0.0000): Dangling endpoint at (200.0000, 0.0000) on LINE 307 has no connected segment within snap-tol 0.0001.
-
-[FAIL] tests/fixtures/04_duplicates_exact_and_reversed.dxf
-  Entities: 8 | Layers: 1 | Units: Millimeters ($INSUNITS=4) | Errors: 3 | Warnings: 0
-  - [ERROR] DUPLICATE_SEGMENT layer=CUT LINE(402) at (0.0000, 0.0000): LINE 402 duplicates identical segment from LINE 401 (0.0000, 0.0000) -> (80.0000, 0.0000).
-  - [ERROR] DUPLICATE_SEGMENT layer=CUT LINE(404) at (80.0000, 80.0000): LINE 404 duplicates reversed segment from LINE 403 (80.0000, 80.0000) -> (80.0000, 0.0000).
-  - [ERROR] DUPLICATE_SEGMENT layer=CUT CIRCLE(408) at (40.0000, 40.0000): CIRCLE 408 duplicates CIRCLE 407 at (40.0000, 40.0000), r=12.0000.
-
-Summary: 2 file(s) checked, 0 passed, 2 failed, 6 error(s), 0 warning(s).
-```
-
-Clean drawings exit with code `0`:
-
-```text
-$ dxf-preflight check tests/fixtures/01_clean_flange_lines.dxf tests/fixtures/02_clean_lwpolyline_slot.dxf
 [PASS] tests/fixtures/01_clean_flange_lines.dxf
   Entities: 6 | Layers: 1 | Units: Millimeters ($INSUNITS=4) | Errors: 0 | Warnings: 0
+  Bounds: 100 × 60 | Cut length: 372.7788 | Estimated pierces: 3
+  CUT | Entities: 6 | Cut length: 372.7788
+  SPLINE and tilted curves are reference only. Duplicates included.
 
-[PASS] tests/fixtures/02_clean_lwpolyline_slot.dxf
-  Entities: 6 | Layers: 3 | Units: Millimeters ($INSUNITS=4) | Errors: 0 | Warnings: 0
-
-Summary: 2 file(s) checked, 2 passed, 0 failed, 0 error(s), 0 warning(s).
+Summary: 1 file(s) checked, 1 passed, 0 failed, 0 error(s), 0 warning(s).
 ```
 
-Skipping non-cut layers and writing Markdown for a CI summary:
+To run without installing, use `PYTHONPATH=src python3 -m dxf_preflight check drawing.dxf`.
 
-```bash
-dxf-preflight check tests/fixtures/07_ignore_layer_defects.dxf \
-  --ignore-layer DIM,TITLEBLOCK \
-  --format markdown
+## Check a batch
+
+```sh
+dxf-preflight check drawings/ --ignore-layer DIM,TITLEBLOCK --svg-dir sheets/ --format markdown > review.md
+dxf-preflight check a.dxf b.dxf --gap-tol 0.25 --snap-tol 0.0001 --z-tol 0.0001 --strict --format json > review.json
 ```
+
+Use `--svg` for a single file. With `--svg-dir`, the CLI scans directories recursively and appends `-2`, `-3` and so on to colliding stems in input order. Repeating a run replaces the corresponding sheets. An input error stops the batch and earlier sheets can remain. Each sheet shows the basename, shortened for long names. Text, Markdown and JSON retain the supplied path.
+
+The SVG legend uses `UNEXPLODED_BLOCK` for the CLI rule `UNEXPLODED_INSERT` and `ZERO_LENGTH` for `ZERO_LENGTH_ENTITY`. Rings mark open endpoints. A dashed bridge joins a gap pair. Dense parts can have overlapping markers. Use JSON for exact locations.
+
+## How to read the estimates
+
+Text shows estimates with `--stats`. JSON includes them under `files[].metrics`. Markdown and SVG include them automatically. The SVG shows the first two printable layers and lists the rest in its description, omitting path-like names. All lengths use drawing units. Check the units before setting tolerances. Defaults are 0.5 for gaps and 0.0001 for snap and Z. The file size limit defaults to 50 MiB per file and accepts `--max-size-mb`.
+
+- The drawing summary counts all entities. Checks, plots and metrics skip layers selected by repeatable, comma-separated, case-insensitive `--ignore-layer`. Header checks still run. Per-layer counts include non-cutting entities.
+- Cut length sums XY line segments, closing edges, circular arcs and circles, including duplicates. A bulge b gives sweep 4 atan(b) and radius chord × (|b| + 1/|b|) / 4. Bounds include swept cardinal extrema. Bulges smaller than 1e-15 in magnitude use that magnitude for numerical stability. No eligible cuts give zero dimensions, length and pierces.
+- Each positive-length closed polyline, circle or full arc counts once. Other paths count once per connected component across layers. Only whole-path endpoints within snap tolerance join. A branch counts once. This estimate omits lead-ins, rapid travel, kerf and CAM sequencing.
+- Dashed SPLINE control polygons (fit points as fallback), tilted arcs and circles (128 chords), and tilted bulge chords are visual references excluded from length, bounds and pierces. Straight spans still contribute their XY projection. Blocks and text add no cut length. Review non-planar drawings in CAD before relying on estimates.
+
+## GitHub Actions and pre-commit
+
+The composite action runs on specified paths in a checkout with Bash and Python 3.9+. Supply one path per line. The action trims surrounding whitespace. The default is the whole workspace. Select a production directory to avoid scanning intentionally broken test fixtures. This example uses the local action from this checkout. For another repository, use `1Elona/dxf-preflight@<reviewed-commit>` once the action is published.
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+  - uses: ./
+    id: preflight
+    with:
+      paths: |
+        drawings/
+        parts/bracket.dxf
+      gap-tol: "0.5"
+      snap-tol: "0.0001"
+      z-tol: "0.0001"
+      ignore-layer: DIM,TITLEBLOCK
+      svg-dir: sheets
+```
+
+The step returns the CLI exit code. Outputs are `status` (pass, fail or error), `defect-count` (errors only) and `report-path` (runner-local JSON). The last two are empty on input errors. Use `if: always()` on a follow-up step to collect reports after failures. The action uploads nothing.
+
+For pre-commit, use hook ID `dxf-preflight` from this repository at a reviewed revision containing the hook. It checks staged files with a case-insensitive `.dxf` suffix. Set `args: ["--strict", "--ignore-layer", "DIM"]` to reject warnings and skip the DIM layer.
 
 ## Checks
 
@@ -96,7 +79,7 @@ dxf-preflight check tests/fixtures/07_ignore_layer_defects.dxf \
 | `MICRO_GAP` | `ERROR` | Two dangling open-contour endpoints separated by more than `--snap-tol` and at most `--gap-tol`. |
 | `OPEN_CONTOUR` | `ERROR` | Dangling degree-1 endpoint on an open path (`LINE`, `ARC`, open `LWPOLYLINE`/`POLYLINE`, open `SPLINE`) with no neighbor within `--gap-tol`. |
 | `DUPLICATE_SEGMENT` | `ERROR` | Identical or reversed overlapping straight segments (`LINE` and straight `LWPOLYLINE`/`POLYLINE` spans), duplicate standalone `CIRCLE` entities, or duplicate standalone `ARC` entities within `--snap-tol`. |
-| `ZERO_LENGTH_ENTITY` | `ERROR` | Zero-length lines, zero-radius circles or arcs, zero-sweep arcs, single-vertex polylines, or duplicate consecutive polyline vertices. |
+| `ZERO_LENGTH_ENTITY` | `ERROR` | Zero-length lines, circles or arcs with non-positive radii (excluded from cuts), zero-sweep arcs, single-vertex polylines, or duplicate consecutive polyline vertices. |
 | `NON_PLANAR_Z` | `ERROR` | Any geometric entity with `|Z| > --z-tol` (including 2D `POLYLINE` header elevation group `30`) or a tilted extrusion normal whose unit transverse component `hypot(nx, ny) > 1e-9`. Planar `(0, 0, -1)` normals are transformed from OCS to WCS via the DXF Arbitrary Axis Algorithm. |
 | `UNEXPLODED_INSERT` | `ERROR` | `INSERT` block references that have not been exploded into cuttable geometry. |
 | `UNITS_UNSPECIFIED` | `WARN` | Missing `$INSUNITS` in `HEADER` or `$INSUNITS = 0` (Unitless). Fails the run when `--strict` is set. |
@@ -118,7 +101,7 @@ Supported sections and entities:
 Known limitations:
 
 - ASCII DXF only. Binary DXF files (`AutoCAD Binary DXF`) exit with code `2`.
-- `DUPLICATE_SEGMENT` compares straight segments and standalone `ARC`/`CIRCLE` entities; duplicate bulge-arc segments inside `LWPOLYLINE`/`POLYLINE` entities are not compared in v0.1.
+- `DUPLICATE_SEGMENT` compares straight segments and standalone `ARC`/`CIRCLE` entities; duplicate bulge-arc segments inside `LWPOLYLINE`/`POLYLINE` entities are not compared.
 - `OPEN_CONTOUR` and `MICRO_GAP` check endpoint-to-endpoint adjacency across open-path entities only. Closed contours (`CIRCLE`, closed `LWPOLYLINE`/`POLYLINE`, closed `SPLINE`) do not absorb touching open segments, and segments meeting mid-span (T-junctions or unsplit interior cuts) must be split at intersections in CAD first. Nodes with degree 2 or higher (including 3-way branch points) are not flagged as open.
 - `INSERT` blocks are reported rather than expanded against the `BLOCKS` table.
 - `SPLINE` connectivity uses control/fit endpoints; it does not evaluate NURBS curve self-intersections or partial overlaps.
@@ -132,7 +115,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## Browser-based visual preview
 
-If you want to inspect DXF geometry visually in a browser without installing Python, a client-side viewer is available at https://lab.2love41.me/.
+The [sheet layout demo](https://lab.2love41.me/demos/dxf-preflight-cnc/) uses synthetic rectangular blanks. To inspect your own DXF, run the CLI with `--svg`.
 
 ## License
 
