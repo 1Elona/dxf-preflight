@@ -6,7 +6,18 @@ Find open cuts, duplicate edges and unexploded blocks before sending an ASCII DX
 
 The [sample bracket](tests/fixtures/10_demo_bracket_defects.dxf) has a 0.2 mm gap at the top. The bottom edge would cut twice. A fastener block remains at the center. The CLI reports all three and exits with code 1 after writing the sheet.
 
+## Exact Errors This Tool Catches
+
+| Search phrase or symptom | CLI finding | What to check |
+| --- | --- | --- |
+| LightBurn “Open Shapes” | `OPEN_CONTOUR` | Check the dangling endpoint in CAD. |
+| DXF endpoints almost touch | `MICRO_GAP` | Compare the gap with your drawing units and tolerance. |
+| Laser cuts the same line twice | `DUPLICATE_SEGMENT` | Look for an identical or reversed edge. |
+| Block missing from cut paths | `UNEXPLODED_INSERT` | Inspect the block before exploding it in a copy. |
+
 ## Try it from a checkout
+
+Use a virtual environment in the repository root. The dot installs this checkout. No PyPI download is required.
 
 ```sh
 python3 -m pip install .
@@ -113,9 +124,15 @@ Known limitations:
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-## Browser-based visual preview
+## Free MIT CLI vs. Offline Shop Kit ($39 once, $0/mo) / Custom Rules
 
-The [sheet layout demo](https://lab.2love41.me/demos/dxf-preflight-cnc/) uses synthetic rectangular blanks. To inspect your own DXF, run the CLI with `--svg`.
+The CLI works on its own. See the [shop catalog](https://tools.2love41.me/) for separate offline products.
+
+| Option | When to use it |
+| --- | --- |
+| Free MIT CLI | Check ASCII DXF files in a batch and save SVG reports. Try the [browser sheet layout](https://lab.2love41.me/demos/dxf-preflight-cnc/) for a visual example. |
+| [Offline Shop Kit](https://tools.2love41.me/#aec-bim-cad-pro-pack) ($39 once, $0/mo) | The AEC, BIM & CAD Batch Repair Pro Pack covers straight DXF gap repair, IFC4 and IDS checks. Arc and spline repair are outside its scope. |
+| [Custom rules](https://tools.2love41.me/#rapid-rescue) | Which layers count as cuts? Which gaps should stop a job? |
 
 ## License
 
